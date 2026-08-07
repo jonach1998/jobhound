@@ -45,6 +45,23 @@ class AppConfigTest(unittest.TestCase):
         )
         self.assertIn("Reply with ONLY the JSON", profile.scoring_prompt)
 
+    def test_profile_filenames_fall_back_to_defaults_when_unset(self) -> None:
+        env = {key: value for key, value in REQUIRED_ENV.items() if not key.startswith("PROFILE_")}
+        with self.profile_app_dir() as app_dir, patch.dict(os.environ, env, clear=True):
+            config = AppConfig.from_env(app_dir)
+
+        self.assertEqual(config.profile_yaml_filename, "profile.yaml")
+        self.assertEqual(config.profile_cv_filename, "cv.txt")
+        self.assertEqual(config.profile_scoring_prompt_filename, "scoring_prompt.txt")
+        self.assertEqual([profile.id for profile in config.profiles], ["test-profile"])
+
+    def test_blank_profile_filename_falls_back_to_default(self) -> None:
+        env = REQUIRED_ENV | {"PROFILE_CV_FILENAME": "   "}
+        with self.profile_app_dir() as app_dir, patch.dict(os.environ, env, clear=True):
+            config = AppConfig.from_env(app_dir)
+
+        self.assertEqual(config.profile_cv_filename, "cv.txt")
+
     def test_missing_profiles_folder_fails_fast(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir, patch.dict(os.environ, REQUIRED_ENV, clear=True):
             app_dir = Path(tmp_dir) / "src"

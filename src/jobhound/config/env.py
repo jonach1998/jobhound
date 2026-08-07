@@ -13,6 +13,10 @@ def required_env(name: str) -> str:
     return value
 
 
+def optional_env(name: str, default: str) -> str:
+    return os.environ.get(name, "").strip() or default
+
+
 def optional_csv_env(name: str) -> tuple[str, ...]:
     return _split_csv(os.environ.get(name, ""))
 
