@@ -67,7 +67,7 @@ class JobRepository:
 
     def init(self) -> None:
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        with sqlite3.connect(self.db_path) as conn:
+        with self._connect() as conn:
             conn.executescript(SCHEMA)
 
     def exists(self, profile_id: str, job_id: str) -> bool:
