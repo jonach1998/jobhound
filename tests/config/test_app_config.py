@@ -71,6 +71,31 @@ class AppConfigTest(unittest.TestCase):
         ):
             AppConfig.from_env(app_dir)
 
+    def test_schedule_hours_with_seconds_fails(self) -> None:
+        env = REQUIRED_ENV | {"SCHEDULE_HOURS": "08:00:00"}
+        with (
+            self.profile_app_dir() as app_dir,
+            patch.dict(os.environ, env, clear=True),
+            self.assertRaisesRegex(RuntimeError, "SCHEDULE_HOURS"),
+        ):
+            AppConfig.from_env(app_dir)
+
+    def test_schedule_hours_with_trailing_colon_fails(self) -> None:
+        env = REQUIRED_ENV | {"SCHEDULE_HOURS": "08:00:"}
+        with (
+            self.profile_app_dir() as app_dir,
+            patch.dict(os.environ, env, clear=True),
+            self.assertRaisesRegex(RuntimeError, "SCHEDULE_HOURS"),
+        ):
+            AppConfig.from_env(app_dir)
+
+    def test_valid_schedule_hours_still_accepted(self) -> None:
+        for value, expected in (("8", "8"), ("08:00", "8"), ("08:00,20:00", "8,20"), ("0", "0")):
+            env = REQUIRED_ENV | {"SCHEDULE_HOURS": value}
+            with self.subTest(value=value):
+                with self.profile_app_dir() as app_dir, patch.dict(os.environ, env, clear=True):
+                    self.assertEqual(AppConfig.from_env(app_dir).schedule_hours, expected)
+
     def profile_app_dir(self):
         return ProfileFixture()
 
