@@ -25,8 +25,9 @@ country: "costa rica"
 # location: "San José, Costa Rica"
 
 # Optional. Scrapers to skip for this profile.
-# Available names: computrabajo, jobspy, linkedin, indeed
+# Available names: computrabajo, jobspy, linkedin, indeed, cindejobs, talentcr
 # (linkedin and indeed disable only that site within JobSpy; jobspy disables both)
+# (cindejobs and talentcr only run when country is "costa rica")
 # disable_scrapers:
 #   - computrabajo
 
