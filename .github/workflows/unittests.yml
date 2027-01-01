@@ -7,6 +7,22 @@ on:
     branches: [main]
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Pinned so a new Ruff release cannot turn the repo red without a code change.
+      - name: Install Ruff
+        run: pip install ruff==0.15.22
+
+      - name: Lint
+        run: ruff check src/ tests/
+
   test:
     runs-on: ubuntu-latest
     steps:
