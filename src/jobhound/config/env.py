@@ -25,7 +25,7 @@ def schedule_hours_env(name: str) -> str:
     hours = []
     for entry in _split_csv(required_env(name)):
         parts = entry.split(":")
-        if len(parts) == 2 and parts[1] != "00":
+        if len(parts) > 2 or (len(parts) == 2 and parts[1] != "00"):
             raise RuntimeError(f"{name} only accepts full hours, e.g. 08:00,20:00")
         try:
             hour = int(parts[0])
