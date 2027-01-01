@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections import Counter
 from collections.abc import Iterator, Sequence
 
 from jobhound.config import ProfileConfig
@@ -13,6 +14,7 @@ class BaseScraper(ABC):
 
     def __init__(self, search_terms: Sequence[str]) -> None:
         self.search_terms = list(search_terms)
+        self.failed_searches: Counter[str] = Counter()
 
     @classmethod
     @abstractmethod
@@ -28,3 +30,13 @@ class BaseScraper(ABC):
     @abstractmethod
     def scrape(self) -> Iterator[Job]:
         """Yield jobs matching the configured search terms."""
+
+    def down_sources(self) -> list[str]:
+        return [
+            source
+            for source, failures in self.failed_searches.items()
+            if failures >= len(self.search_terms)
+        ]
+
+    def add_description(self, job: Job) -> None:
+        return None

@@ -11,7 +11,8 @@ from jobhound.services.scoring_prompt import SYSTEM_FORMAT_PREFIX, clamp, parse_
 
 log = logging.getLogger(__name__)
 
-DESCRIPTION_LIMIT = 3500
+DESCRIPTION_LIMIT = 10000
+PERMANENT_STATUSES = frozenset({400, 413, 422})
 MAX_JSON_RETRIES = 1
 INVALID_RESPONSE_SNIPPET_LENGTH = 240
 SCORE_NUMBER_RE = re.compile(r"\d{1,3}")
@@ -61,9 +62,8 @@ class JobScorer:
                 reason = "\n".join(parts) if parts else str(data.get("reason", "")).strip()
                 return clamp(coerce_score(data["score"])), reason
             except APIStatusError as exc:
-                if exc.status_code == 429 or exc.status_code >= 500:
-                    return 0, f"transient: {exc}"
-                return 0, f"error: {exc}"
+                kind = "error" if exc.status_code in PERMANENT_STATUSES else "transient"
+                return 0, f"{kind}: {exc}"
             except APIConnectionError as exc:
                 return 0, f"transient: {exc}"
             except (KeyError, TypeError, ValueError, IndexError) as exc:

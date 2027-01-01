@@ -124,11 +124,11 @@ class JobScorerTest(unittest.TestCase):
         self.assertEqual(score, 0)
         self.assertTrue(reason.startswith("transient:"), f"expected 'transient:' but got: {reason!r}")
 
-    def test_score_marks_4xx_http_error_as_permanent(self) -> None:
+    def test_score_marks_invalid_request_as_permanent(self) -> None:
         scorer = JobScorer("key", "model", _TEST_URL, "system")
         req = httpx.Request("POST", _TEST_URL)
         scorer._client.chat.completions.create = MagicMock(
-            side_effect=APIStatusError("Unauthorized", response=httpx.Response(401, request=req), body=None)
+            side_effect=APIStatusError("Bad Request", response=httpx.Response(400, request=req), body=None)
         )
 
         score, reason = scorer.score("CV", _job())

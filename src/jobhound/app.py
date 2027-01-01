@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
@@ -11,27 +11,31 @@ from jobhound.utils.logging_utils import format_list, format_schedule_hours, log
 from jobhound.models import Job
 from jobhound.repositories import JobRepository
 from jobhound.scrapers import SCRAPERS, BaseScraper
-from jobhound.services import JobScorer, TelegramNotifier
+from jobhound.services import JobScorer, RepeatDetector, TelegramNotifier
 
 log = logging.getLogger(__name__)
+
+REPEAT_WINDOW_DAYS = 90
 
 
 @dataclass(slots=True)
 class _RunStats:
     new_jobs: int = 0
     already_seen: int = 0
+    repeated: int = 0
     notified: int = 0
     notification_errors: int = 0
     retried_notifications: int = 0
     low_score: int = 0
     scoring_errors: int = 0
+    down_sources: list[str] = field(default_factory=list)
 
 
 def _build_summary_message(all_stats: list[tuple[ProfileConfig, _RunStats]]) -> str:
     lines = ["📊 <b>Run complete</b>"]
     for profile, stats in all_stats:
         lines.append(f"\n👤 <b>{profile.display_name}</b>")
-        lines.append(f"New: {stats.new_jobs} · Already seen: {stats.already_seen}")
+        lines.append(f"New: {stats.new_jobs} · Already seen: {stats.already_seen} · Repeated: {stats.repeated}")
         lines.append(f"Notified (≥{profile.score_threshold}): {stats.notified} · Low score: {stats.low_score}")
         if stats.scoring_errors:
             lines.append(f"Scoring errors: {stats.scoring_errors}")
@@ -139,31 +143,37 @@ class JobHoundApp:
 
         scorer = self._scorer_for(profile)
         stats = _RunStats()
-        seen_this_run: set[str] = set()
+        detector = RepeatDetector(
+            self.repository.recent_matches(profile.id, profile.score_threshold, REPEAT_WINDOW_DAYS)
+        )
         self._retry_pending_notifications(profile, stats)
 
-        for job in self._scrape_jobs(profile):
+        for job in self._scrape_jobs(profile, stats):
             if self.repository.exists(profile.id, job.id):
                 stats.already_seen += 1
                 continue
-            content_key = f"{job.title.lower().strip()}|{job.company.lower().strip()}"
-            if content_key in seen_this_run:
-                stats.already_seen += 1
+            if original := detector.find(job):
+                stats.repeated += 1
+                _log_repeat(profile.id, job, original)
                 continue
-            seen_this_run.add(content_key)
             self._process_job(profile, scorer, job, stats)
+            if job.score >= profile.score_threshold:
+                detector.add(job)
 
         self._finish_run(profile, stats)
         return stats
 
-    def _scrape_jobs(self, profile: ProfileConfig) -> Iterator[Job]:
+    def _scrape_jobs(self, profile: ProfileConfig, stats: _RunStats) -> Iterator[Job]:
         for scraper in self._scrapers_for(profile):
             name = type(scraper).__name__.replace("Scraper", "")
             yielded = 0
             for job in scraper.scrape():
                 yielded += 1
+                if not self.repository.exists(profile.id, job.id):
+                    scraper.add_description(job)
                 yield job
             log.info(f"[{profile.id}] {name} → {yielded} candidates")
+            stats.down_sources.extend(scraper.down_sources())
 
     def _retry_pending_notifications(self, profile: ProfileConfig, stats: _RunStats) -> None:
         if not self.notifier.enabled:
@@ -232,6 +242,7 @@ class JobHoundApp:
                     ("threshold", profile.score_threshold),
                     ("new_jobs", stats.new_jobs),
                     ("already_seen", stats.already_seen),
+                    ("repeated", stats.repeated),
                     ("notified", stats.notified),
                     ("retried_notifications", stats.retried_notifications),
                     ("low_score", stats.low_score),
@@ -244,6 +255,10 @@ class JobHoundApp:
     def _notify_run_summary(self, all_stats: list[tuple[ProfileConfig, _RunStats]]) -> None:
         if not self.notifier.enabled or not all_stats:
             return
+        down_sources = sorted({source for _, s in all_stats for source in s.down_sources})
+        if down_sources:
+            self.notifier.notify_summary(f"⚠️ <b>Sources down today:</b> {', '.join(down_sources)}")
+
         total_new = sum(s.new_jobs for _, s in all_stats)
         total_notified = sum(s.notified + s.retried_notifications for _, s in all_stats)
         if total_new > 0 and total_notified == 0:
@@ -296,6 +311,20 @@ class JobHoundApp:
 def _scraper_name(cls: type[BaseScraper]) -> str:
     """Derive a stable lowercase name from the class: ComputrabajoScraper → 'computrabajo'."""
     return cls.__name__.lower().removesuffix("scraper")
+
+
+def _log_repeat(profile_id: str, job: Job, original: Job) -> None:
+    log.info(
+        log_event(
+            profile_id,
+            "job.repeated",
+            title=job.title,
+            company=job.company,
+            url=job.url,
+            original_title=original.title,
+            original_url=original.url,
+        )
+    )
 
 
 def _log_job_result(profile_id: str, icon: str, job: Job, suffix: str = "") -> None:

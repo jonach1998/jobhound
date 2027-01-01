@@ -57,6 +57,17 @@ WHERE profile_id = ? AND score >= ? AND notified = 0
 ORDER BY score DESC, seen_at ASC
 """
 
+RECENT_MATCHES = """
+SELECT
+    id, site, title, company, location, url, description, posted_date,
+    score, score_reason, notified
+FROM jobs
+WHERE profile_id = ?
+  AND (notified = 1 OR score >= ?)
+  AND seen_at >= datetime('now', ?)
+ORDER BY seen_at DESC
+"""
+
 MARK_NOTIFIED = "UPDATE jobs SET notified = 1 WHERE profile_id = ? AND id = ?"
 
 
@@ -102,6 +113,11 @@ class JobRepository:
 
         for row in rows:
             yield _row_to_job(row)
+
+    def recent_matches(self, profile_id: str, threshold: int, days: int) -> list[Job]:
+        with self._connect() as conn:
+            rows = conn.execute(RECENT_MATCHES, (profile_id, threshold, f"-{days} days")).fetchall()
+        return [_row_to_job(row) for row in rows]
 
     def mark_notified(self, profile_id: str, job_id: str) -> None:
         with self._connect() as conn:

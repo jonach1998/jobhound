@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html
 import logging
+import time
 from datetime import date
 
 import requests
@@ -14,6 +15,7 @@ log = logging.getLogger(__name__)
 TELEGRAM_URL = "https://api.telegram.org/bot{token}/sendMessage"
 MESSAGE_LIMIT = 4000
 REQUEST_TIMEOUT = 30
+SEND_WAITS = (0, 2, 5)
 
 
 class TelegramNotifier:
@@ -50,6 +52,15 @@ class TelegramNotifier:
         return any_delivered
 
     def _send(self, chat_id: str, message: str) -> bool:
+        for wait in SEND_WAITS:
+            time.sleep(wait)
+            try:
+                return self._post(chat_id, message)
+            except requests.ConnectionError as exc:
+                log.warning(log_event("telegram", "connection.lost", chat_id=chat_id, error=exc))
+        return False
+
+    def _post(self, chat_id: str, message: str) -> bool:
         try:
             response = self.session.post(
                 TELEGRAM_URL.format(token=self.token),
@@ -61,6 +72,8 @@ class TelegramNotifier:
                 },
                 timeout=REQUEST_TIMEOUT,
             )
+        except requests.ConnectionError:
+            raise
         except requests.RequestException as exc:
             log.warning(log_event("telegram", "request.failed", chat_id=chat_id, error=exc))
             return False

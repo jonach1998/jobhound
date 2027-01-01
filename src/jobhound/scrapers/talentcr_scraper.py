@@ -97,6 +97,7 @@ class TalentCRScraper(BaseScraper):
             jobs_data = response.json().get("data", {}).get("jobs", {})
             return jobs_data.get("data") or [], jobs_data.get("last_page", 1)
         except (requests.RequestException, ValueError, AttributeError) as exc:
+            self.failed_searches["talentcr"] += 1
             log.warning(log_event("talentcr", "fetch.failed", page=page, term=term, error=exc))
             return [], 1
 

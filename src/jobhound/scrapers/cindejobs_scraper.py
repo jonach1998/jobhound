@@ -18,7 +18,7 @@ _FAIR_ID = 100
 _RESULTS_PER_PAGE = 20
 _MAX_PAGES = 20
 _REQUEST_TIMEOUT = 15
-_DESCRIPTION_LIMIT = 3000
+_DESCRIPTION_LIMIT = 10000
 
 _SUPPORTED_COUNTRIES = frozenset({"costa rica"})
 
@@ -115,6 +115,7 @@ class CindeJobsScraper(BaseScraper):
             response.raise_for_status()
             return response.json().get("data", {}).get("viewJobOffers") or []
         except (requests.RequestException, ValueError, AttributeError) as exc:
+            self.failed_searches["cindejobs"] += 1
             log.warning(log_event("cindejobs", "fetch.failed", page=page, term=term, error=exc))
             return []
 
