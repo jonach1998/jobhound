@@ -6,12 +6,17 @@ from pathlib import Path
 from jobhound.config.env import (
     bool_env,
     optional_csv_env,
+    optional_env,
     optional_float_env,
     optional_int_env,
     required_env,
     schedule_hours_env,
 )
 from jobhound.config.profile_config import ProfileConfig
+
+DEFAULT_PROFILE_YAML_FILENAME = "profile.yaml"
+DEFAULT_PROFILE_CV_FILENAME = "cv.txt"
+DEFAULT_PROFILE_SCORING_PROMPT_FILENAME = "scoring_prompt.txt"
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,9 +39,13 @@ class AppConfig:
     @classmethod
     def from_env(cls, app_dir: Path) -> AppConfig:
         telegram_chat_ids = optional_csv_env("TELEGRAM_CHAT_IDS")
-        profile_yaml_filename = required_env("PROFILE_YAML_FILENAME")
-        profile_cv_filename = required_env("PROFILE_CV_FILENAME")
-        profile_scoring_prompt_filename = required_env("PROFILE_SCORING_PROMPT_FILENAME")
+        profile_yaml_filename = optional_env(
+            "PROFILE_YAML_FILENAME", DEFAULT_PROFILE_YAML_FILENAME
+        )
+        profile_cv_filename = optional_env("PROFILE_CV_FILENAME", DEFAULT_PROFILE_CV_FILENAME)
+        profile_scoring_prompt_filename = optional_env(
+            "PROFILE_SCORING_PROMPT_FILENAME", DEFAULT_PROFILE_SCORING_PROMPT_FILENAME
+        )
         return cls(
             profiles=ProfileConfig.discover(
                 app_dir.parent,
