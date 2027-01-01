@@ -36,8 +36,16 @@ class DownSourceTest(unittest.TestCase):
         app._notify_run_summary([(profile, _RunStats(down_sources=["talentcr"]))])
         app._notify_run_summary([(profile, _RunStats())])
 
-        notifier.notify_summary.assert_called_once()
-        self.assertIn("talentcr", notifier.notify_summary.call_args.args[0])
+        messages = [call.args[0] for call in notifier.notify_summary.call_args_list]
+        self.assertEqual(sum("talentcr" in message for message in messages), 1)
+
+    def test_summary_is_always_sent(self) -> None:
+        profile = SimpleNamespace(display_name="P", score_threshold=72)
+        for stats in (_RunStats(), _RunStats(new_jobs=4), _RunStats(new_jobs=7, notified=5)):
+            notifier = MagicMock(enabled=True)
+            JobHoundApp(MagicMock(), MagicMock(), notifier)._notify_run_summary([(profile, stats)])
+
+            notifier.notify_summary.assert_called_once()
 
 
 class TelegramRetryTest(unittest.TestCase):

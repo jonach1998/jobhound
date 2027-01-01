@@ -259,11 +259,8 @@ class JobHoundApp:
         if down_sources:
             self.notifier.notify_summary(f"⚠️ <b>Sources down today:</b> {', '.join(down_sources)}")
 
-        total_new = sum(s.new_jobs for _, s in all_stats)
-        total_notified = sum(s.notified + s.retried_notifications for _, s in all_stats)
-        if total_new > 0 and total_notified == 0:
-            if not self.notifier.notify_summary(_build_summary_message(all_stats)):
-                log.warning(log_event("run", "summary.failed"))
+        if not self.notifier.notify_summary(_build_summary_message(all_stats)):
+            log.warning(log_event("run", "summary.failed"))
 
     def _scrapers_for(self, profile: ProfileConfig) -> list[BaseScraper]:
         return [
