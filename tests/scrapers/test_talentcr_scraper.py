@@ -5,231 +5,178 @@ from unittest.mock import MagicMock
 
 import requests
 
-from jobhound.scrapers.talentcr_scraper import TalentCRScraper, _MAX_PAGES
+from jobhound.scrapers.talentcr_scraper import _MAX_PAGES, TalentCRScraper
 
 RAW_JOB = {
     "id": 42,
     "name": "Analista de Logística",
-    "organization_name": "ACME S.A.",
     "provincia": "Alajuela",
-    "canton": "Alajuela",
-    "description": "<p>Se busca <b>analista de logística</b> con experiencia en ERP.</p>",
+    "canton": "Grecia",
+    "description": "<p>Se busca <b>analista de logística</b> con experiencia.</p>",
+    "requirements": "<ul><li>Manejo de ERP</li></ul>",
+    "desired": None,
     "workplace": "on-site",
-    "workday": "full time",
 }
 
-API_RESPONSE = {
-    "data": {
-        "jobs": {
-            "data": [RAW_JOB],
-            "current_page": 1,
-            "last_page": 1,
-            "total": 1,
-            "per_page": 10,
-        }
-    }
+SITE = {
+    "home": {"categories": [{"id": 1}, {"id": 2}]},
+    "organization-by-category/1": {
+        "data": [
+            {"slug": "acme", "job_posting_sum_hires_required": 3},
+            {"slug": "quiet", "job_posting_sum_hires_required": 0},
+            {"slug": "empty", "job_posting_sum_hires_required": None},
+        ],
+        "last_page": 1,
+    },
+    "organization-by-category/2": {
+        "data": [{"slug": "acme", "job_posting_sum_hires_required": 3}],
+        "last_page": 1,
+    },
+    "company/acme": {"name": "ACME S.A.", "job_posting": [RAW_JOB]},
 }
 
 
-def make_profile(country: str = "costa rica", disable_scrapers: tuple[str, ...] = ()) -> MagicMock:
-    profile = MagicMock()
-    profile.search_terms = ["logistica", "compras"]
-    profile.country = country
-    profile.disable_scrapers = disable_scrapers
-    return profile
+class FakeSession:
+    def __init__(self, site: dict) -> None:
+        self.site = site
+        self.calls: list[tuple[str, int | None]] = []
+
+    def get(self, url: str, params: dict, headers: dict, timeout: int) -> MagicMock:
+        path = url.split("/api/candidate/")[1]
+        self.calls.append((path, params.get("page")))
+        content = self.site.get((path, params.get("page")), self.site.get(path))
+        if isinstance(content, Exception):
+            raise content
+        response = MagicMock()
+        if content is None:
+            response.raise_for_status.side_effect = requests.HTTPError("404")
+        response.json.return_value = content
+        return response
 
 
-def make_mock_session(json_data: object = None, raise_for_status_exc: Exception | None = None) -> MagicMock:
-    session = MagicMock()
-    response = MagicMock()
-    if raise_for_status_exc:
-        response.raise_for_status.side_effect = raise_for_status_exc
-    else:
-        response.raise_for_status.return_value = None
-        response.json.return_value = json_data
-    session.get.return_value = response
-    return session
+def scrape(site: dict, *terms: str) -> tuple[list, TalentCRScraper]:
+    scraper = TalentCRScraper(terms or ("logística",), session=FakeSession(site))
+    return list(scraper.scrape()), scraper
+
+
+def make_profile(country: str) -> MagicMock:
+    return MagicMock(search_terms=["logistica"], country=country)
 
 
 class TalentCRScraperTest(unittest.TestCase):
+    def test_scrape_reads_jobs_of_hiring_companies_once(self) -> None:
+        jobs, scraper = scrape(SITE)
+        paths = [path for path, _ in scraper.session.calls]
 
-    def test_to_job_extracts_core_fields(self) -> None:
-        scraper = TalentCRScraper([])
-        job = scraper._to_job(RAW_JOB)
+        self.assertEqual([job.title for job in jobs], ["Analista de Logística"])
+        self.assertEqual(paths.count("company/acme"), 1)
+        self.assertNotIn("company/quiet", paths)
+        self.assertNotIn("company/empty", paths)
+        self.assertEqual(scraper.down_sources(), [])
 
-        self.assertIsNotNone(job)
-        self.assertEqual(job.title, "Analista de Logística")
-        self.assertEqual(job.company, "ACME S.A.")
+    def test_job_fields(self) -> None:
+        job = scrape(SITE)[0][0]
+
         self.assertEqual(job.site, "talentcr")
-        self.assertEqual(job.location, "Alajuela, Alajuela")
-        self.assertEqual(job.url, "https://talento.procomer.com/job/42")
+        self.assertEqual(job.company, "ACME S.A.")
+        self.assertEqual(job.location, "Alajuela, Grecia")
+        self.assertEqual(job.url, "https://talento.procomer.com/interview/42")
 
-    def test_to_job_strips_html_from_description(self) -> None:
-        scraper = TalentCRScraper([])
-        job = scraper._to_job(RAW_JOB)
+    def test_description_joins_sections_without_html(self) -> None:
+        description = scrape(SITE)[0][0].description
 
-        self.assertIsNotNone(job)
-        self.assertNotIn("<p>", job.description)
-        self.assertNotIn("<b>", job.description)
-        self.assertIn("analista de logística", job.description)
+        self.assertTrue(description.startswith("Workplace: on-site\n"))
+        self.assertIn("analista de logística", description)
+        self.assertIn("Manejo de ERP", description)
+        self.assertNotIn("<", description)
 
-    def test_to_job_handles_none_description(self) -> None:
-        scraper = TalentCRScraper([])
-        job = scraper._to_job({**RAW_JOB, "description": None})
+    def test_term_matches_when_all_its_words_appear(self) -> None:
+        self.assertEqual(len(scrape(SITE, "Analista ERP")[0]), 1)
+        self.assertEqual(len(scrape(SITE, "Python Developer", "logística")[0]), 1)
+        self.assertEqual(len(scrape(SITE, "Analista Python")[0]), 0)
 
-        self.assertIsNotNone(job)
-        self.assertEqual(job.description, "")
+    def test_term_matches_whole_words_only(self) -> None:
+        self.assertEqual(len(scrape(SITE, "log")[0]), 0)
 
-    def test_to_job_returns_none_when_title_missing(self) -> None:
-        scraper = TalentCRScraper([])
-        self.assertIsNone(scraper._to_job({**RAW_JOB, "name": ""}))
+    def test_jobs_outside_the_terms_do_not_mark_the_source_as_down(self) -> None:
+        jobs, scraper = scrape(SITE, "Python Developer")
 
-    def test_to_job_returns_none_when_id_key_absent(self) -> None:
-        scraper = TalentCRScraper([])
-        raw = {k: v for k, v in RAW_JOB.items() if k != "id"}
-        self.assertIsNone(scraper._to_job(raw))
+        self.assertEqual(jobs, [])
+        self.assertEqual(scraper.down_sources(), [])
 
-    def test_to_job_returns_none_when_id_is_none(self) -> None:
-        scraper = TalentCRScraper([])
-        self.assertIsNone(scraper._to_job({**RAW_JOB, "id": None}))
-
-    def test_to_job_id_is_stable(self) -> None:
-        scraper = TalentCRScraper([])
-        job1 = scraper._to_job(RAW_JOB)
-        job2 = scraper._to_job(RAW_JOB)
-
-        self.assertIsNotNone(job1)
-        self.assertIsNotNone(job2)
-        self.assertEqual(job1.id, job2.id)
-
-    def test_to_job_id_differs_for_different_ids(self) -> None:
-        scraper = TalentCRScraper([])
-        job1 = scraper._to_job({**RAW_JOB, "id": 42})
-        job2 = scraper._to_job({**RAW_JOB, "id": 99})
-
-        self.assertIsNotNone(job1)
-        self.assertIsNotNone(job2)
-        self.assertNotEqual(job1.id, job2.id)
-
-    def test_to_job_location_omits_empty_parts(self) -> None:
-        scraper = TalentCRScraper([])
-        job = scraper._to_job({**RAW_JOB, "canton": ""})
-
-        self.assertIsNotNone(job)
-        self.assertEqual(job.location, "Alajuela")
-
-
-    def test_fetch_page_returns_jobs_and_last_page_on_success(self) -> None:
-        session = make_mock_session(json_data=API_RESPONSE)
-        scraper = TalentCRScraper([], session=session)
-        jobs, last_page = scraper._fetch_page("logistica", 1)
+    def test_reads_every_page_of_a_category(self) -> None:
+        site = SITE | {
+            "home": {"categories": [{"id": 1}]},
+            ("organization-by-category/1", 1): {"data": [], "last_page": 2},
+            ("organization-by-category/1", 2): SITE["organization-by-category/2"] | {"last_page": 2},
+        }
+        jobs, scraper = scrape(site)
 
         self.assertEqual(len(jobs), 1)
-        self.assertEqual(jobs[0]["name"], "Analista de Logística")
-        self.assertEqual(last_page, 1)
+        self.assertEqual([page for path, page in scraper.session.calls if "category" in path], [1, 2])
 
-    def test_fetch_page_returns_empty_on_http_error(self) -> None:
-        session = make_mock_session(raise_for_status_exc=requests.HTTPError("500 Server Error"))
-        scraper = TalentCRScraper([], session=session)
-        jobs, last_page = scraper._fetch_page("logistica", 1)
+    def test_stops_at_max_pages(self) -> None:
+        site = {
+            "home": {"categories": [{"id": 1}]},
+            "organization-by-category/1": {"data": [], "last_page": 9999},
+        }
+        _, scraper = scrape(site)
 
-        self.assertEqual(jobs, [])
-        self.assertEqual(last_page, 1)
+        self.assertEqual(len(scraper.session.calls), 1 + _MAX_PAGES)
 
-    def test_fetch_page_returns_empty_on_network_error(self) -> None:
-        session = MagicMock()
-        session.get.side_effect = requests.ConnectionError("connection refused")
-        scraper = TalentCRScraper([], session=session)
-        jobs, last_page = scraper._fetch_page("logistica", 1)
+    def test_one_broken_company_does_not_stop_the_rest(self) -> None:
+        site = SITE | {
+            "organization-by-category/2": {
+                "data": [{"slug": "broken", "job_posting_sum_hires_required": 1}]
+            },
+            "company/broken": requests.ConnectionError("refused"),
+        }
+        jobs, scraper = scrape(site)
 
-        self.assertEqual(jobs, [])
-        self.assertEqual(last_page, 1)
+        self.assertEqual(len(jobs), 1)
+        self.assertEqual(scraper.down_sources(), [])
 
-    def test_fetch_page_returns_empty_when_data_is_null(self) -> None:
-        """API returning {"data": null} must not crash — AttributeError is caught."""
-        session = make_mock_session(json_data={"data": None})
-        scraper = TalentCRScraper([], session=session)
-        jobs, last_page = scraper._fetch_page("logistica", 1)
+    def test_source_is_down_when_no_open_job_can_be_read(self) -> None:
+        without_companies = {key: value for key, value in SITE.items() if key != "company/acme"}
+        for name, site in (
+            ("home missing", {}),
+            ("home unreachable", {"home": requests.ConnectionError("refused")}),
+            ("companies missing", without_companies),
+        ):
+            with self.subTest(name):
+                jobs, scraper = scrape(site, "logística", "compras")
+                self.assertEqual(jobs, [])
+                self.assertEqual(scraper.down_sources(), ["talentcr"])
 
-        self.assertEqual(jobs, [])
-        self.assertEqual(last_page, 1)
+    def test_unexpected_format_does_not_raise(self) -> None:
+        for name, site in (
+            ("home is a list", {"home": [1, 2]}),
+            ("categories is text", {"home": {"categories": "none"}}),
+            ("companies are text", SITE | {"organization-by-category/1": {"data": ["acme"]}}),
+            ("jobs is null", SITE | {"company/acme": {"name": None, "job_posting": None}}),
+            ("job without title or id", SITE | {"company/acme": {"job_posting": [{"name": "Dev"}, {"id": 1}]}}),
+        ):
+            with self.subTest(name):
+                scrape(site)
 
-    def test_fetch_page_returns_empty_when_jobs_list_is_null(self) -> None:
-        session = make_mock_session(json_data={"data": {"jobs": {"data": None, "last_page": 3}}})
-        scraper = TalentCRScraper([], session=session)
-        jobs, last_page = scraper._fetch_page("logistica", 1)
+    def test_missing_optional_fields(self) -> None:
+        site = SITE | {"company/acme": {"job_posting": [{"id": 7, "name": "Logística"}]}}
+        job = scrape(site)[0][0]
 
-        self.assertEqual(jobs, [])
-        self.assertEqual(last_page, 3)
+        self.assertEqual((job.company, job.location), ("", ""))
+        self.assertEqual(job.description, "Workplace: not specified")
 
+    def test_job_id_is_stable_and_unique(self) -> None:
+        site = SITE | {"company/acme": {"name": "ACME", "job_posting": [RAW_JOB, RAW_JOB | {"id": 99}]}}
+        first, second = scrape(site)[0]
 
-    def test_from_profile_enabled_for_costa_rica(self) -> None:
+        self.assertEqual(first.id, scrape(site)[0][0].id)
+        self.assertNotEqual(first.id, second.id)
+
+    def test_only_enabled_for_costa_rica(self) -> None:
         self.assertIsNotNone(TalentCRScraper.from_profile(make_profile("costa rica")))
-
-    def test_from_profile_returns_none_for_other_country(self) -> None:
-        self.assertIsNone(TalentCRScraper.from_profile(make_profile("mexico")))
-        self.assertIsNone(TalentCRScraper.from_profile(make_profile("usa")))
-        self.assertIsNone(TalentCRScraper.from_profile(make_profile("colombia")))
-
-
-    def test_search_paginates_through_all_pages(self) -> None:
-        calls: list[int] = []
-        job_page2 = {**RAW_JOB, "id": 99, "name": "Compras Analyst"}
-
-        def fake_fetch(term: str, page: int) -> tuple[list, int]:
-            calls.append(page)
-            if page == 1:
-                return [RAW_JOB], 2
-            return [job_page2], 2
-
-        scraper = TalentCRScraper(["logistica"])
-        scraper._fetch_page = fake_fetch
-        results = scraper._search("logistica")
-
-        self.assertEqual(len(results), 2)
-        self.assertIn(1, calls)
-        self.assertIn(2, calls)
-        self.assertNotIn(3, calls, "Should stop at last_page")
-
-    def test_search_stops_on_empty_first_page(self) -> None:
-        calls: list[int] = []
-
-        def fake_fetch(term: str, page: int) -> tuple[list, int]:
-            calls.append(page)
-            return [], 1
-
-        scraper = TalentCRScraper(["logistica"])
-        scraper._fetch_page = fake_fetch
-        results = scraper._search("logistica")
-
-        self.assertEqual(results, [])
-        self.assertEqual(len(calls), 1, "Should not fetch more pages when first is empty")
-
-    def test_search_respects_max_pages(self) -> None:
-        calls: list[int] = []
-        job_counter = [0]
-
-        def fake_fetch(term: str, page: int) -> tuple[list, int]:
-            calls.append(page)
-            job_counter[0] += 1
-            job = {**RAW_JOB, "id": job_counter[0]}
-            return [job], 9999
-
-        scraper = TalentCRScraper(["logistica"])
-        scraper._fetch_page = fake_fetch
-        scraper._search("logistica")
-
-        self.assertLessEqual(max(calls), _MAX_PAGES, "Should not exceed _MAX_PAGES")
-
-    def test_scrape_deduplicates_across_terms(self) -> None:
-        def fake_fetch(term: str, page: int) -> tuple[list, int]:
-            return ([RAW_JOB], 1) if page == 1 else ([], 1)
-
-        scraper = TalentCRScraper(["logistica", "compras"])
-        scraper._fetch_page = fake_fetch
-        jobs = list(scraper.scrape())
-
-        self.assertEqual(len(jobs), 1)
+        for country in ("mexico", "usa", "colombia"):
+            self.assertIsNone(TalentCRScraper.from_profile(make_profile(country)))
 
 
 if __name__ == "__main__":

@@ -9,22 +9,22 @@ from openai import APIStatusError
 
 from jobhound.app import JobHoundApp, _RunStats
 from jobhound.models import Job
-from jobhound.scrapers import TalentCRScraper
+from jobhound.scrapers import CindeJobsScraper
 from jobhound.services import JobScorer, TelegramNotifier
 
 
 class DownSourceTest(unittest.TestCase):
-    def _scraper(self, *failures: bool) -> TalentCRScraper:
+    def _scraper(self, *failures: bool) -> CindeJobsScraper:
         good = MagicMock()
-        good.json.return_value = {"data": {"jobs": {"data": [], "last_page": 1}}}
+        good.json.return_value = {"data": {"viewJobOffers": []}}
         session = MagicMock()
-        session.get.side_effect = [requests.HTTPError("404") if f else good for f in failures]
-        scraper = TalentCRScraper([f"term {i}" for i in range(len(failures))], session=session)
+        session.post.side_effect = [requests.HTTPError("404") if f else good for f in failures]
+        scraper = CindeJobsScraper([f"term {i}" for i in range(len(failures))], session=session)
         list(scraper.scrape())
         return scraper
 
     def test_source_is_down_only_when_every_search_fails(self) -> None:
-        self.assertEqual(self._scraper(True, True).down_sources(), ["talentcr"])
+        self.assertEqual(self._scraper(True, True).down_sources(), ["cindejobs"])
         self.assertEqual(self._scraper(True, False).down_sources(), [])
         self.assertEqual(self._scraper(False, False).down_sources(), [])
 

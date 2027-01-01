@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Iterator, Sequence
 
 import requests
@@ -13,10 +14,11 @@ from jobhound.utils.logging_utils import log_event
 
 log = logging.getLogger(__name__)
 
-_API_URL = "https://talento.procomer.com/api/candidate/jobs"
+_BASE_URL = "https://talento.procomer.com"
+_PAGE_SIZE = 100
 _MAX_PAGES = 30
 _REQUEST_TIMEOUT = 20
-_DESCRIPTION_LIMIT = 3000
+_DESCRIPTION_LIMIT = 10000
 
 _SUPPORTED_COUNTRIES = frozenset({"costa rica"})
 
@@ -34,8 +36,8 @@ _HEADERS = {
 class TalentCRScraper(BaseScraper):
     """Scraper for talento.procomer.com — PROCOMER's job board for Costa Rica free-trade-zone companies.
 
-    Uses the public REST API (no auth required). All jobs are in Costa Rica,
-    so this scraper is only active for profiles with country = 'costa rica'.
+    The site has no job search: it lists companies by category, and each company lists its jobs.
+    All jobs are in Costa Rica, so this scraper is only active for profiles with country = 'costa rica'.
     """
 
     def __init__(
@@ -45,6 +47,7 @@ class TalentCRScraper(BaseScraper):
     ) -> None:
         super().__init__(search_terms)
         self.session = session or requests.Session()
+        self.term_words = [_words(term) for term in self.search_terms]
 
     @classmethod
     def from_profile(cls, profile: ProfileConfig) -> TalentCRScraper | None:
@@ -53,75 +56,77 @@ class TalentCRScraper(BaseScraper):
         return cls(profile.search_terms)
 
     def scrape(self) -> Iterator[Job]:
-        seen: set[str] = set()
-        for term in self.search_terms:
-            log.info(f"[talentcr] searching: {term}")
-            for job in self._search(term):
-                if job.id not in seen:
-                    seen.add(job.id)
+        log.info("[talentcr] reading companies with open jobs")
+        open_jobs = 0
+        for slug in self._hiring_companies():
+            company = self._get(f"company/{slug}")
+            for raw in _rows(company, "job_posting"):
+                open_jobs += 1
+                job = self._to_job(raw, company.get("name") or "")
+                if job and self._matches(job):
                     yield job
+        if not open_jobs:
+            self.failed_searches["talentcr"] = len(self.search_terms)
 
-    def _search(self, term: str) -> list[Job]:
-        jobs: list[Job] = []
-        seen_ids: set[int] = set()
-        page = 1
+    def _hiring_companies(self) -> list[str]:
+        slugs: dict[str, None] = {}
+        for category in _rows(self._get("home"), "categories"):
+            path = f"organization-by-category/{category.get('id')}"
+            for page in range(1, _MAX_PAGES + 1):
+                result = self._get(path, page=page, per_page=_PAGE_SIZE)
+                for company in _rows(result, "data"):
+                    if company.get("slug") and company.get("job_posting_sum_hires_required"):
+                        slugs[company["slug"]] = None
+                if page >= (result.get("last_page") or 1):
+                    break
+        return list(slugs)
 
-        while page <= _MAX_PAGES:
-            raw_jobs, last_page = self._fetch_page(term, page)
-            if not raw_jobs:
-                break
-
-            for raw in raw_jobs:
-                job_id = raw.get("id")
-                if job_id is not None and job_id not in seen_ids:
-                    seen_ids.add(job_id)
-                    job = self._to_job(raw)
-                    if job:
-                        jobs.append(job)
-
-            if page >= last_page:
-                break
-            page += 1
-
-        return jobs
-
-    def _fetch_page(self, term: str, page: int) -> tuple[list[dict], int]:
+    def _get(self, path: str, **params: int) -> dict:
         try:
             response = self.session.get(
-                _API_URL,
-                params={"search": term, "page": page},
+                f"{_BASE_URL}/api/candidate/{path}",
+                params=params,
                 headers=_HEADERS,
                 timeout=_REQUEST_TIMEOUT,
             )
             response.raise_for_status()
-            jobs_data = response.json().get("data", {}).get("jobs", {})
-            return jobs_data.get("data") or [], jobs_data.get("last_page", 1)
-        except (requests.RequestException, ValueError, AttributeError) as exc:
-            self.failed_searches["talentcr"] += 1
-            log.warning(log_event("talentcr", "fetch.failed", page=page, term=term, error=exc))
-            return [], 1
+            data = response.json()
+            return data if isinstance(data, dict) else {}
+        except (requests.RequestException, ValueError) as exc:
+            log.warning(log_event("talentcr", "fetch.failed", path=path, error=exc))
+            return {}
 
-    def _to_job(self, raw: dict) -> Job | None:
+    def _matches(self, job: Job) -> bool:
+        words = _words(f"{job.title} {job.description}")
+        return any(term <= words for term in self.term_words)
+
+    def _to_job(self, raw: dict, company: str) -> Job | None:
         job_id = raw.get("id")
         title = (raw.get("name") or "").strip()
         if not title or job_id is None:
             return None
 
-        company = (raw.get("organization_name") or "").strip()
-        provincia = (raw.get("provincia") or "").strip()
-        canton = (raw.get("canton") or "").strip()
-        location = ", ".join(part for part in (provincia, canton) if part)
-        url = f"https://talento.procomer.com/job/{job_id}"
-
-        description_html = raw.get("description") or ""
-        description = BeautifulSoup(description_html, "lxml").get_text(separator="\n", strip=True)
+        places = ((raw.get(key) or "").strip() for key in ("provincia", "canton"))
+        url = f"{_BASE_URL}/interview/{job_id}"
+        html = "\n".join(raw.get(key) or "" for key in ("description", "requirements", "desired"))
+        description = BeautifulSoup(html, "lxml").get_text(separator="\n", strip=True)
+        workplace = raw.get("workplace") or "not specified"
 
         return Job(
             id=make_job_id("talentcr", url, title, company),
             site="talentcr",
             title=title,
-            company=company,
-            location=location,
+            company=company.strip(),
+            location=", ".join(place for place in places if place),
             url=url,
-            description=description[:_DESCRIPTION_LIMIT],
+            description=f"Workplace: {workplace}\n{description}".strip()[:_DESCRIPTION_LIMIT],
         )
+
+
+def _rows(data: dict, key: str) -> list[dict]:
+    value = data.get(key)
+    return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
+
+
+def _words(text: str) -> frozenset[str]:
+    return frozenset(re.findall(r"\w+", text.casefold()))
