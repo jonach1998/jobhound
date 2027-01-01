@@ -4,7 +4,6 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-import httpx
 import requests
 from openai import APIStatusError
 
@@ -71,7 +70,7 @@ class TelegramRetryTest(unittest.TestCase):
 class ScorerStatusTest(unittest.TestCase):
     def _reason(self, status: int) -> str:
         scorer = JobScorer(api_key="k", model="m", base_url="https://x", system_prompt="p")
-        response = httpx.Response(status, request=httpx.Request("POST", "https://x"))
+        response = MagicMock(status_code=status)
         scorer._completion = MagicMock(
             side_effect=APIStatusError("failed", response=response, body=None)
         )

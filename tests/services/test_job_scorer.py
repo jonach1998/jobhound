@@ -3,7 +3,6 @@ from __future__ import annotations
 import unittest
 from unittest.mock import MagicMock
 
-import httpx
 from openai import APIConnectionError, APIStatusError
 
 from jobhound.models import Job
@@ -116,7 +115,7 @@ class JobScorerTest(unittest.TestCase):
     def test_score_marks_network_error_as_transient(self) -> None:
         scorer = JobScorer("key", "model", _TEST_URL, "system")
         scorer._client.chat.completions.create = MagicMock(
-            side_effect=APIConnectionError(request=httpx.Request("POST", _TEST_URL))
+            side_effect=APIConnectionError(request=MagicMock())
         )
 
         score, reason = scorer.score("CV", _job())
@@ -126,9 +125,8 @@ class JobScorerTest(unittest.TestCase):
 
     def test_score_marks_invalid_request_as_permanent(self) -> None:
         scorer = JobScorer("key", "model", _TEST_URL, "system")
-        req = httpx.Request("POST", _TEST_URL)
         scorer._client.chat.completions.create = MagicMock(
-            side_effect=APIStatusError("Bad Request", response=httpx.Response(400, request=req), body=None)
+            side_effect=APIStatusError("Bad Request", response=MagicMock(status_code=400), body=None)
         )
 
         score, reason = scorer.score("CV", _job())
@@ -138,9 +136,8 @@ class JobScorerTest(unittest.TestCase):
 
     def test_score_marks_5xx_http_error_as_transient(self) -> None:
         scorer = JobScorer("key", "model", _TEST_URL, "system")
-        req = httpx.Request("POST", _TEST_URL)
         scorer._client.chat.completions.create = MagicMock(
-            side_effect=APIStatusError("Service Unavailable", response=httpx.Response(503, request=req), body=None)
+            side_effect=APIStatusError("Service Unavailable", response=MagicMock(status_code=503), body=None)
         )
 
         score, reason = scorer.score("CV", _job())
