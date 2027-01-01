@@ -1,14 +1,35 @@
 from __future__ import annotations
 
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from jobhound.models import Job
 from jobhound.repositories import JobRepository
 
 
 class JobRepositoryTest(unittest.TestCase):
+    def test_init_closes_every_connection_it_opens(self) -> None:
+        opened: list[sqlite3.Connection] = []
+        real_connect = sqlite3.connect
+
+        def tracking_connect(*args, **kwargs):
+            conn = real_connect(*args, **kwargs)
+            opened.append(conn)
+            return conn
+
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            with patch("jobhound.repositories.job_repository.sqlite3.connect", tracking_connect):
+                JobRepository(Path(tmp_dir) / "jobs.sqlite")
+
+            self.assertTrue(opened, "init() should open at least one connection")
+            for conn in opened:
+                with self.assertRaises(sqlite3.ProgrammingError):
+                    conn.execute("SELECT 1")
+
+
     def test_unnotified_matches_returns_high_score_pending_jobs(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             repository = JobRepository(Path(tmp_dir) / "jobs.sqlite")
